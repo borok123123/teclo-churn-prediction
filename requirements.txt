@@ -1,8 +1,9 @@
-streamlit
-pandas
-numpy
-scikit-learn
-xgboost
-lightgbm
-catboost
+streamlit>=1.40
+pandas>=2.0
+numpy>=1.26
+scikit-learn>=1.4
+xgboost>=2.0
+lightgbm>=4.0
+catboost>=1.2
 joblib
+matplotlib

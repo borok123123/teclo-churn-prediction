@@ -1,12 +1,13 @@
-import gc
-import base64
-import joblib  
+import joblib
 import streamlit as st
 import pandas as pd
 import numpy as np
+import matplotlib
+matplotlib.use("Agg")  # headless backend for servers
 import matplotlib.pyplot as plt
 
 from sklearn.preprocessing import RobustScaler, OrdinalEncoder
+from sklearn.model_selection import StratifiedShuffleSplit
 from sklearn.metrics import roc_auc_score, auc, roc_curve
 
 from catboost import CatBoostClassifier
@@ -38,24 +39,60 @@ to predict real-time customer attrition probabilities based on subscriber demogr
 * **Primary Dataset Source:** [IBM Telco Customer Churn Dataset (Kaggle)](https://www.kaggle.com/blastchar/telco-customer-churn)
 """)
 
-# 📁 Safety Patch: Standardized Unix paths to prevent directory execution errors on Streamlit Cloud
-df_churn = pd.read_csv("Telco-Customer-Churn-dataset-cleaned.csv")
-df_train = pd.read_csv("Telco-Customer-Churn-dataset-cleaned.csv")
-df_test = pd.read_csv("Telco-Customer-Churn-dataset-cleaned.csv")
-
-st.header('🔍 Churn Dataset Overview')
-st.write(f'**Active Ledger Metrics:** Evaluated data snapshot contains `{df_churn.shape[0]}` historical rows and `{df_churn.shape[1]}` analytical columns.')
-st.dataframe(df_churn)
+SEED = 42
+DATA_PATH = "Telco-Customer-Churn-dataset-cleaned.csv"
+TARGET = "Churn"
+NUM_COLS = ['tenure', 'MonthlyCharges', 'TotalCharges']
 
 
 @st.cache_data
-def download_dataset(df):
-    csv = df.to_csv(index=False)
-    b64 = base64.b64encode(csv.encode()).decode()  # strings <-> bytes conversions
-    href = f'<a href="data:file/csv;base64,{b64}" download="churn_data.csv" style="text-decoration:none;"><button style="background-color:#4CAF50; border:none; color:white; padding:8px 16px; text-align:center; text-size:14px; border-radius:4px; cursor:pointer;">📥 Export Dataset as CSV</button></a>'
-    return href
+def load_data():
+    """Load the cleaned dataset and recreate the exact train/test split used in the training notebook
+    (StratifiedShuffleSplit, test_size=0.2, random_state=42), so the 'test' metrics are measured on
+    rows the models never saw during training."""
+    df = pd.read_csv(DATA_PATH)
+    split = StratifiedShuffleSplit(n_splits=1, test_size=0.2, random_state=SEED)
+    train_idx, test_idx = next(split.split(df, df[TARGET]))
+    return df, df.iloc[train_idx].reset_index(drop=True), df.iloc[test_idx].reset_index(drop=True)
 
-st.markdown(download_dataset(df_churn), unsafe_allow_html=True)
+
+df_churn, df_train, df_test = load_data()
+
+FEATURE_COLS = [c for c in df_churn.columns if c != TARGET]
+# every non-numeric feature is categorical (works for both pandas 2 'object' and pandas 3 'str' dtypes)
+CAT_COLS = [c for c in FEATURE_COLS if not pd.api.types.is_numeric_dtype(df_churn[c])]
+
+
+@st.cache_resource
+def fit_preprocessors():
+    """Fit the encoder/scaler on the training split only, exactly as in the training notebook."""
+    X = df_train[FEATURE_COLS]
+    encoder = OrdinalEncoder().fit(X[CAT_COLS])
+    scaler = RobustScaler().fit(X[NUM_COLS])
+    return encoder, scaler
+
+
+ordinal_encoder, robust_scaler = fit_preprocessors()
+
+
+def preprocess(features):
+    X = features[FEATURE_COLS].copy()
+    X[CAT_COLS] = ordinal_encoder.transform(X[CAT_COLS])
+    X[NUM_COLS] = robust_scaler.transform(X[NUM_COLS])
+    return X
+
+
+st.header('🔍 Churn Dataset Overview')
+st.write(f'**Active Ledger Metrics:** Evaluated data snapshot contains `{df_churn.shape[0]}` historical rows and `{df_churn.shape[1]}` analytical columns '
+         f'(`{len(df_train)}` training rows, `{len(df_test)}` held-out test rows).')
+st.dataframe(df_churn)
+
+st.download_button(
+    label="📥 Export Dataset as CSV",
+    data=df_churn.to_csv(index=False).encode("utf-8"),
+    file_name="churn_data.csv",
+    mime="text/csv",
+)
 st.markdown("---")
 
 st.markdown("## 🎯 Engine Prediction Result")
@@ -67,6 +104,7 @@ classifier_name = st.sidebar.selectbox(
 )
 
 
+@st.cache_resource(show_spinner="Loading model...")
 def get_classifier(clf_name):
     if clf_name == 'XGBoost':
         clf = xgb.XGBClassifier()  # init model
@@ -84,27 +122,10 @@ clf = get_classifier(classifier_name)
 
 
 def get_transformed_data(test_data=None):
-    X = df_train.drop("Churn", axis=1)
-
     if test_data is None:
-        test_data = df_test.copy()
-    # test dataset
-    y_test = test_data['Churn'].values
-    X_test = test_data.drop("Churn", axis=1)
-
-    num_cols = ['tenure', 'MonthlyCharges', 'TotalCharges']
-    cat_cols = list(set(X.columns) - set(X._get_numeric_data().columns))
-
-    ordinal_encoder = OrdinalEncoder()
-    X[cat_cols] = ordinal_encoder.fit_transform(X[cat_cols])
-    X_test[cat_cols] = ordinal_encoder.transform(X_test[cat_cols])
-
-    transformer = RobustScaler()
-    X[num_cols] = transformer.fit_transform(X[num_cols])
-    X_test[num_cols] = transformer.transform(X_test[num_cols])
-
-    del X
-    gc.collect()
+        test_data = df_test
+    y_test = test_data[TARGET].values
+    X_test = preprocess(test_data)
     return X_test, y_test
 
 
@@ -123,7 +144,7 @@ if st.sidebar.button('Performance on Test Dataset'):
     test_pred = make_prediction(X_test)
     
     st.markdown(f"### 📈 Diagnostics: {classifier_name} Engine")
-    st.info(f"**Calculated ROC-AUC Target Validation Accuracy Score:** `{roc_auc_score(y_test, test_pred):.5f}`")
+    st.info(f"**ROC-AUC on held-out test set ({len(y_test)} customers):** `{roc_auc_score(y_test, test_pred):.5f}`")
 
     # calculate the fpr and tpr for all thresholds of the classification
     fpr, tpr, threshold = roc_curve(y_test, test_pred)
@@ -139,6 +160,7 @@ if st.sidebar.button('Performance on Test Dataset'):
     ax.set_ylabel('True Positive Rate (Sensitivity)')
     ax.set_xlabel('False Positive Rate (1 - Specificity)')
     st.pyplot(fig)
+    plt.close(fig)
 
 if st.sidebar.button('Prediction on Random Instance from Test Data'):
     random_test_instance = df_test.sample(n=1)
@@ -232,19 +254,9 @@ def user_input_features():
 
 input_df = user_input_features()
 
-num_cols = input_df.select_dtypes(include=['int64', 'float64']).columns
-cat_cols = input_df.select_dtypes(include=['object']).columns
-
-# Fit real-time transforms via robust pipelines
-X = df_train.drop("Churn", axis=1)
-user_df = input_df.copy()
-ordinal_encoder = OrdinalEncoder()
-X[cat_cols] = ordinal_encoder.fit_transform(X[cat_cols])
-user_df[cat_cols] = ordinal_encoder.transform(user_df[cat_cols])
-
-transformer = RobustScaler()
-X[num_cols] = transformer.fit_transform(X[num_cols])
-user_df[num_cols] = transformer.transform(user_df[num_cols])
+# Apply the same train-fitted preprocessing used for the test set
+# (previously SeniorCitizen was also scaled here, unlike in training)
+user_df = preprocess(input_df)
 
 if st.sidebar.button('Predict Attrition Probability'):
     test_pred = make_prediction(user_df)
