@@ -17,7 +17,7 @@ import lightgbm as lgbm
 
 st.set_page_config(page_title="Telecom Customer Churn Analytics Platform", layout="wide")
 st.title('📊 Telecom Customer Churn Analytics Platform')
-st.markdown("#### *Developed by Sachin Kumar | Data Science Dual Degree Program*")
+st.markdown("#### *Developed by Kamal Boro | Chemical Engineering, IIT Madras*")
 
 st.markdown("""
 Customer churn—the rate at which subscribers discontinue their services—is a critical operational metric for 
@@ -35,7 +35,7 @@ to predict real-time customer attrition probabilities based on subscriber demogr
 ---
 
 ### 🌐 Project Assets & Replication Links
-* **Production Codebase:** [![](https://img.shields.io/badge/Production%20Repository-GitHub-100000?logo=github&logoColor=white)](https://github.com/tetarwalsachinkumar/telco-churn-prediction)
+* **Production Codebase:** [![](https://img.shields.io/badge/Production%20Repository-GitHub-100000?logo=github&logoColor=white)](https://github.com/borok123123/teclo-churn-prediction)
 * **Primary Dataset Source:** [IBM Telco Customer Churn Dataset (Kaggle)](https://www.kaggle.com/blastchar/telco-customer-churn)
 """)
 
